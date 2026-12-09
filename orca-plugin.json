@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 2,
+  "id": "legacy-encoding-csv",
+  "name": "Legacy Encoding CSV",
+  "version": "0.1.0",
+  "description": "Opens CSV and TSV files that Windows Excel saved in a legacy code page (CP949, Shift_JIS, GBK/GB18030, Big5, Windows-1252, Windows-1251, UTF-16) as a readable table, detects the encoding and the , ; tab separator, and saves a UTF-8 copy. Read-only: the original file is never changed. 한글 깨짐 · 文字化け · 乱码 · 亂碼 · кракозябры",
+  "author": {
+    "name": "SeoDongOk",
+    "url": "https://github.com/SeoDongOk"
+  },
+  "repository": "https://github.com/SeoDongOk/orca-legacy-encoding-csv",
+  "homepage": "https://github.com/SeoDongOk/orca-legacy-encoding-csv",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "legacy-encoding-csv",
+        "title": "CSV (legacy encoding)",
+        "extensions": [
+          ".csv",
+          ".tsv"
+        ],
+        "entry": "editor/main.ts",
+        "contentKind": "bytes",
+        "priority": "option",
+        "frame": "isolated"
+      }
+    ],
+    "panels": [
+      {
+        "id": "legacy-encoding-csv",
+        "title": "Legacy CSV",
+        "icon": "file-text",
+        "entry": "panel/main.ts",
+        "ui": "html"
+      }
+    ]
+  }
+}
