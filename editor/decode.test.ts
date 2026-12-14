@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { decodeBytes, detectEncoding, encodeUtf8WithBom, type Encoding } from './decode'
+import { decodeBytes, detectEncoding, encodeUtf8WithBom, readableEncodings, type Encoding } from './decode'
 
 const hex = (h: string) => new Uint8Array(h.match(/../g)!.map((b) => parseInt(b, 16)))
 const utf8 = (s: string) => new TextEncoder().encode(s)
@@ -57,4 +57,14 @@ test('saves as UTF-8 with a BOM so Excel opens the text correctly', () => {
   const out = encodeUtf8WithBom(text)
   assert.deepEqual([...out.slice(0, 3)], [0xef, 0xbb, 0xbf])
   assert.equal(decodeBytes(out, 'utf-8'), text)
+})
+
+test('offers the encodings that read a garbled file, with a preview line, and not UTF-16 or garbage 1252', () => {
+  const [, , ko] = FIXTURES.ko
+  const offered = readableEncodings(hex(ko))
+  const korean = offered.find((c) => c.encoding === 'euc-kr')
+  assert.equal(korean?.preview, '이름,부서,금액')
+  assert.ok(!offered.some((c) => c.encoding === 'utf-8' || c.encoding.startsWith('utf-16') || c.encoding === 'windows-1252'))
+  const [, , ru] = FIXTURES.ru
+  assert.ok(readableEncodings(hex(ru)).some((c) => c.encoding === 'windows-1251' && c.preview === 'Имя,Отдел'))
 })

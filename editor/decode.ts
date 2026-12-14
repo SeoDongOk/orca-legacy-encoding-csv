@@ -174,6 +174,27 @@ export function detectEncoding(bytes: Uint8Array, locale: string): Encoding {
   return preferred === 'windows-1251' ? 'windows-1251' : 'windows-1252'
 }
 
+export type Candidate = { encoding: Encoding; preview: string }
+
+/** Other encodings that read the file's first non-ASCII window without an unreadable byte, each
+ *  with that window's first non-ASCII line so the person can see which one reads right. UTF-16
+ *  without a BOM is left out (any even run of bytes decodes), and the single-byte code pages, which
+ *  decode anything, only when their text looks like their script. */
+export function readableEncodings(bytes: Uint8Array): Candidate[] {
+  const sample = sampleOf(bytes)
+  const out: Candidate[] = []
+  for (const encoding of ENCODINGS) {
+    if (encoding === 'utf-16le' || encoding === 'utf-16be') continue
+    const text = strict(sample, encoding)
+    if (text === null) continue
+    if (encoding === 'windows-1251' && !looksCyrillic(text)) continue
+    if (encoding === 'windows-1252' && !looksWestern(text)) continue
+    const line = text.split(/\r\n|\n|\r/).find((l) => /[^\x00-\x7f]/.test(l)) ?? ''
+    out.push({ encoding, preview: [...line.trim()].slice(0, 40).join('') })
+  }
+  return out
+}
+
 /** Decodes without failing; a wrong pick shows U+FFFD the user can switch away from. The platform
  *  decoder drops a leading UTF-8 or UTF-16 BOM by itself. */
 export function decodeBytes(bytes: Uint8Array, encoding: Encoding): string {
