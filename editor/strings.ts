@@ -59,7 +59,10 @@ export const t = ko
       saved: '저장했습니다. 원본 파일은 그대로입니다.',
       failed: '실패',
       broken: '읽지 못한 문자가 있습니다. 인코딩을 바꿔 보세요.',
-      tooMany: (n: number) => `한 번에 ${n}개까지 열 수 있습니다. 하나를 닫고 다시 여세요.`
+      tooMany: (n: number) => `한 번에 ${n}개까지 열 수 있습니다. 하나를 닫고 다시 여세요.`,
+      jump: '처음 나오는 곳으로 이동',
+      restored: (n: number) => `패널이 다시 열려 파일 ${n}개를 되살렸습니다.`,
+      notKept: (n: number) => `파일 ${n}개는 너무 커서 패널이 다시 열리면 되살리지 못합니다.`
     }
   : {
       detected: 'auto',
@@ -116,5 +119,8 @@ export const t = ko
       saved: 'Saved. The original file is unchanged.',
       failed: 'Failed',
       broken: 'Some characters could not be read. Try another encoding.',
-      tooMany: (n: number) => `Up to ${n} files at once. Close one and try again.`
+      tooMany: (n: number) => `Up to ${n} files at once. Close one and try again.`,
+      jump: 'Go to the first one',
+      restored: (n: number) => `The panel was rebuilt; reopened ${n} file(s).`,
+      notKept: (n: number) => `${n} file(s) are too large to bring back if the panel is rebuilt.`
     }

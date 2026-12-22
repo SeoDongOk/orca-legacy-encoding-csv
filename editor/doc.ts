@@ -1,5 +1,6 @@
 import type { Candidate, Encoding } from './decode'
 import type { Sort } from './table'
+import type { History } from './undo'
 
 const TABLE_TYPES = new Set(['csv', 'tsv'])
 
@@ -25,6 +26,7 @@ export type Doc = {
   frozen: number // leading columns kept in view when scrolling sideways, as Excel's freeze panes
   candidates: Candidate[] | null // other encodings that read the file, worked out once when it looks garbled
   bannerClosed: boolean
+  history: History // cell edits to undo and redo (table view)
 }
 
 /** Edits stay with a file after it is saved (the save writes a copy), so they, not `dirty`, lock its reading. */
@@ -51,6 +53,7 @@ export function newDoc(bytes: Uint8Array, fileType: string, fileName?: string): 
     widths: new Map(),
     frozen: 0,
     candidates: null,
-    bannerClosed: false
+    bannerClosed: false,
+    history: { undo: [], redo: [] }
   }
 }

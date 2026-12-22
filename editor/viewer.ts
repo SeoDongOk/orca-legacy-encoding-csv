@@ -8,6 +8,11 @@ import { cellWith, changedCells, lineOf, numericColumns, toCsv, toMarkdown, toTs
 import { localized, t } from './strings'
 import { STYLE } from './style'
 import { hasEdits, newDoc, type Doc } from './doc'
+import { CELL_MIX, PALETTE } from './palette'
+import { moveFrom, type Move } from './nav'
+import { record, setCell, step } from './undo'
+import { matchesIn } from './highlight'
+import { persist, restore } from './snapshot'
 
 const SHORT: Record<Encoding, string> = {
   'utf-8': 'UTF-8',
@@ -29,9 +34,9 @@ const MAX_CELL_CHARS = 2000
 const MAX_TEXT_EDIT_BYTES = 5 * 1024 * 1024
 // ponytail: every opened file stays in memory until closed; cap it so a mass drop cannot exhaust the frame.
 const MAX_FILES = 20
-
-// Column colors (Rainbow CSV style), mixed with the theme's text color so they read in light and dark.
-const PALETTE = ['#e5484d', '#f76b15', '#d4a017', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f']
+// ponytail: marks the first this many search matches; past that the filter alone shows them.
+const MAX_HIGHLIGHTS = 2000
+const SAVE_STATE_MS = 300
 
 const LABELS = localized.encodings
 const DELIMITERS = localized.delimiters
@@ -170,8 +175,11 @@ export function createViewer({ picker = false }: { picker?: boolean } = {}): Vie
   detail.append(detailText, detailActions)
   const note = el('span', 'note')
   note.setAttribute('role', 'status')
+  const jump = el('button', 'jump')
+  jump.textContent = t.jump
+  jump.hidden = true
   const status = el('div', 'status')
-  status.append(note)
+  status.append(note, jump)
   const banner = el('div', 'banner')
   banner.setAttribute('role', 'status')
   banner.hidden = true
@@ -185,6 +193,12 @@ export function createViewer({ picker = false }: { picker?: boolean } = {}): Vie
   // What render() said about the file (row count, cut, unreadable); search results show on top of it.
   let baseNote = { text: '', warn: false }
   let searchTimer: ReturnType<typeof setTimeout> | undefined
+  // Rows of the drawn table in display order, header (0) first: keys move through what is on screen.
+  let displayRows: number[] = []
+  // The table cell being typed in and its value when focus arrived, for Esc and for undo.
+  let typing: { doc: Doc; node: HTMLElement; start: string } | null = null
+  // Where the first character the original encoding cannot hold sits, for the "go to it" button.
+  let problem: { row: number; col: number } | { text: string } | null = null
 
   const doc = () => docs[current]
 
@@ -229,6 +243,8 @@ export function createViewer({ picker = false }: { picker?: boolean } = {}): Vie
     // Without edits the save is a byte copy of the original, so there is nothing to check (or to encode).
     const text = hasEdits(d) ? currentText() : ''
     const unencodable = text ? createEncoder(shown.encoding).encode(text).unencodable : []
+    problem = unencodable.length === 0 || text.includes('�') ? null : d.view === 'table' ? cellWith(d.edits, unencodable[0]) : { text: unencodable[0] }
+    jump.hidden = problem === null
     if (text.includes('�')) setOff(saveOriginal, true, t.unreadable)
     else if (unencodable.length > 0) setOff(saveOriginal, true, t.cannotEncode(short, unencodable.map(visible), whereIs(text, unencodable[0])))
     else setOff(saveOriginal, false, '')
@@ -241,6 +257,8 @@ export function createViewer({ picker = false }: { picker?: boolean } = {}): Vie
   }
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  let keepTimer: ReturnType<typeof setTimeout> | undefined
+  let leftOut = 0
   /** Encoding the whole text on every key press is wasteful; check once typing pauses. */
   function refreshSoon(): void {
     clearTimeout(refreshTimer)
@@ -250,12 +268,13 @@ export function createViewer({ picker = false }: { picker?: boolean } = {}): Vie
   function markEdited(): void {
     const d = doc()
     if (!d) return
-    d.dirty = true
+    d.dirty = hasEdits(d) // an edit undone or typed back to the file leaves nothing to lose
     d.version += 1
     d.closeArmed = false
     banner.hidden = true // edits lock the encoding: its choices would only be refused
     refreshModified(d)
     refreshSoon()
+    keepSoon()
   }
 
   /** "● Modified · N cells" and a primary save button while there is something unsaved. */
@@ -288,24 +307,107 @@ export function createViewer({ picker = false }: { picker?: boolean } = {}): Vie
     if (!editable) node.addEventListener('dblclick', () => openDetail(value))
     if (editable && !cutCell) {
       node.contentEditable = 'plaintext-only'
-      // Enter finishes the cell as in a spreadsheet; Shift+Enter adds a line break. Not while an IME composes.
+      const put = (text: string) => {
+        const d = doc()
+        if (!d || !shown) return
+        setCell(d.edits, shown.rows, row, col, text)
+        node.classList.toggle('changed', text !== original())
+        markEdited()
+      }
+      // As in a spreadsheet: Enter goes down, Tab right (Shift+Tab left), Esc drops what was typed in
+      // the cell; Shift+Enter adds a line break. Not while an IME composes.
       node.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return
+        const move: Move | null =
+          event.key === 'Enter' && !event.shiftKey ? 'down' : event.key === 'Tab' ? (event.shiftKey ? 'previous' : 'next') : null
+        if (move) {
           event.preventDefault()
+          moveTo(row, col, move, node)
+        } else if (event.key === 'Escape' && typing?.node === node) {
+          if (node.textContent !== typing.start) {
+            node.textContent = typing.start
+            put(typing.start)
+          }
           node.blur()
         }
       })
-      node.addEventListener('input', () => {
+      node.addEventListener('input', () => put(node.textContent ?? ''))
+      node.addEventListener('focus', () => {
         const d = doc()
-        if (!d || !shown) return
-        const cells = d.edits.get(row) ?? [...shown.rows[row]]
-        cells[col] = node.textContent ?? ''
-        d.edits.set(row, cells)
-        node.classList.toggle('changed', cells[col] !== original())
-        markEdited()
+        if (d) typing = { doc: d, node, start: node.textContent ?? '' }
+      })
+      node.addEventListener('blur', () => {
+        const after = node.textContent ?? ''
+        // The file the cell belongs to, not the one shown now: a drop can switch files mid-edit.
+        if (typing?.node === node && after !== typing.start) {
+          record(typing.doc.history, { row, col, before: typing.start, after })
+          keepSoon()
+        }
+        if (typing?.node === node) typing = null
       })
     }
     return node
+  }
+
+  /** The drawn cell for a file row and column, or null when the table does not show it. */
+  function cellAt(row: number, col: number): HTMLElement | null {
+    const table = scroll.querySelector('table')
+    if (!table) return null
+    if (row === 0) return (table.tHead?.rows[0]?.cells[col + 1]?.firstElementChild as HTMLElement | null) ?? null
+    const i = displayRows.indexOf(row)
+    return i > 0 ? (table.tBodies[0]?.rows[i - 1]?.cells[col + 1] ?? null) : null
+  }
+
+  /** Moves the cursor to the next cell (in display order) and selects its text, so typing replaces it. */
+  function moveTo(row: number, col: number, move: Move, from: HTMLElement): void {
+    const at = moveFrom({ row: displayRows.indexOf(row), col }, move, displayRows.length, (i) => shown?.rows[displayRows[i]]?.length ?? 0)
+    const next = at && cellAt(displayRows[at.row], at.col)
+    if (!next?.isContentEditable) return from.blur()
+    next.focus()
+    const range = document.createRange()
+    range.selectNodeContents(next)
+    getSelection()?.removeAllRanges()
+    getSelection()?.addRange(range)
+  }
+
+  /** Scrolls to a cell and marks it; a search that hides it is cleared first. */
+  function reveal(row: number, col: number): void {
+    const d = doc()
+    if (!d || !shown) return
+    let node = cellAt(row, col)
+    if (!node && d.query) {
+      d.query = ''
+      search.value = ''
+      renderTable(d, shown)
+      node = cellAt(row, col)
+    }
+    if (!node) return
+    node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (node.isContentEditable) node.focus()
+    node.classList.add('flash')
+    setTimeout(() => node.classList.remove('flash'), 1500)
+  }
+
+  /** Marks where the search matches inside the shown cells, without touching the cells (they may be
+   *  being edited, and their text is file data that must stay text). */
+  function highlightMatches(table: HTMLTableElement, query: string): void {
+    if (typeof Highlight === 'undefined' || !CSS.highlights) return
+    CSS.highlights.delete('search')
+    const length = query.trim().toLocaleLowerCase().length
+    if (!length) return
+    const ranges: Range[] = []
+    for (const td of table.tBodies[0]?.querySelectorAll('td:not(.n)') ?? []) {
+      const text = td.firstChild
+      if (!(text instanceof Text)) continue
+      for (const at of matchesIn(text.data, query, MAX_HIGHLIGHTS - ranges.length)) {
+        const range = document.createRange()
+        range.setStart(text, at)
+        range.setEnd(text, at + length)
+        ranges.push(range)
+      }
+      if (ranges.length >= MAX_HIGHLIGHTS) break
+    }
+    CSS.highlights.set('search', new Highlight(...ranges))
   }
 
   /** Per-column widths the person dragged, as rules on the whole column (`#` is column 1). */
@@ -314,6 +416,7 @@ export function createViewer({ picker = false }: { picker?: boolean } = {}): Vie
       .map(([c, w]) => `tr > :nth-child(${c + 2}) { width: ${w}px; min-width: ${w}px; max-width: ${w}px; overflow: hidden; text-overflow: ellipsis; }`)
       .join('\n')
     applyFreeze(d)
+    keepSoon()
   }
 
   /** Frozen columns stick where they sit in the unfrozen layout (measured with the rules off), on
@@ -412,11 +515,13 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
       ...numeric.map((c) => `tbody td:nth-child(${c + 2}) { text-align: right; font-variant-numeric: tabular-nums; }`),
       ...header.map((_, c) => {
         const hue = PALETTE[c % PALETTE.length]
-        return `.rainbow tbody td:nth-child(${c + 2}) { color: color-mix(in srgb, ${hue} 70%, var(--orca-foreground)); }
+        return `.rainbow tbody td:nth-child(${c + 2}) { color: color-mix(in srgb, ${hue} ${CELL_MIX}%, var(--orca-foreground)); }
 .rainbow thead th:nth-child(${c + 2}) { box-shadow: inset 0 3px 0 ${hue}; }`
       })
     ].join('\n')
+    displayRows = [0, ...order]
     scroll.replaceChildren(table)
+    highlightMatches(table, d.query)
     applyWidths(d) // in the document, so frozen columns can be measured
     if (d.query) say(t.shownOf(order.length, Math.max(s.rows.length - 1, 0)) + (s.cut ? t.withinCut(limit) : ''), baseNote.warn)
     else say(baseNote.text, baseNote.warn)
@@ -451,6 +556,7 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
     area.spellcheck = false
     area.value = d.editedText ?? s.decoded
     area.readOnly = !d.editing || d.bytes.length > MAX_TEXT_EDIT_BYTES || s.eol === null
+    if (typeof Highlight !== 'undefined') CSS.highlights?.delete('search')
     area.addEventListener('input', () => {
       d.editedText = area.value
       markEdited()
@@ -479,6 +585,7 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
         dismiss: () => {
           d.bannerClosed = true
           banner.hidden = true
+          keepSoon()
           badge.focus()
         }
       })
@@ -493,6 +600,7 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
       return false
     }
     d[key] = value
+    d.history = { undo: [], redo: [] } // its cells point into the old reading
     d.sort = null
     d.widths.clear()
     d.frozen = 0
@@ -532,6 +640,7 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
       renderText(d, shown)
     }
     refreshControls()
+    keepSoon()
   }
 
   /** Points the toolbar at `docs[current]` (or the empty state) and draws it. */
@@ -544,6 +653,7 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
     for (const x of docs) x.closeArmed = false // a close press only counts on the file it was made on
     clearTimeout(searchTimer)
     detail.hidden = true
+    typing = null
     current = index
     const d = doc()
     refreshFileMenu()
@@ -563,6 +673,9 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
       save.hidden = true
       search.hidden = true
       copy.hidden = true
+      jump.hidden = true
+      problem = null
+      keepSoon()
       setDisclosure(badge, settingsMenu, false)
       setDisclosure(save, saveMenu, false)
       say('')
@@ -672,6 +785,45 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
     setDisclosure(save, saveMenu, false)
     setDisclosure(copy, copyMenu, false)
     detail.hidden = true
+  })
+  // ⌘Z / Ctrl+Z undoes the last finished cell edit, ⌘⇧Z / Ctrl+Y redoes it. While a cell has unfinished
+  // typing, or focus is in a text field, the browser's own undo handles the keys.
+  document.addEventListener('keydown', (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return
+    const z = event.code === 'KeyZ' || event.key.toLowerCase() === 'z'
+    const y = event.code === 'KeyY' || event.key.toLowerCase() === 'y'
+    if (!z && !(y && !event.shiftKey)) return
+    const d = doc()
+    if (!d || !shown || d.view !== 'table' || !d.editing || !detail.hidden) return
+    const active = document.activeElement
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return
+    if (typing && typing.node.textContent !== typing.start) return
+    event.preventDefault()
+    const change = step(d.history, d.edits, shown.rows, y || event.shiftKey)
+    if (!change) return
+    typing = null
+    const value = (d.edits.get(change.row) ?? shown.rows[change.row])[change.col] ?? ''
+    const node = cellAt(change.row, change.col)
+    // Redraw only when the cell is not drawn or its new value could move it (search, sort): 5,000 rows.
+    if (node?.isContentEditable && !d.query && !d.sort) {
+      node.textContent = value
+      node.classList.toggle('changed', value !== (shown.rows[change.row]?.[change.col] ?? ''))
+      markEdited()
+    } else {
+      markEdited()
+      renderTable(d, shown)
+    }
+    reveal(change.row, change.col)
+  })
+  jump.addEventListener('click', () => {
+    if (!problem) return
+    if ('text' in problem) {
+      const area = scroll.querySelector('textarea')
+      const at = area?.value.indexOf(problem.text) ?? -1
+      if (!area || at < 0) return
+      area.focus()
+      area.setSelectionRange(at, at + problem.text.length)
+    } else reveal(problem.row, problem.col)
   })
 
   edit.addEventListener('click', () => {
@@ -785,5 +937,40 @@ thead tr > :nth-child(${c + 2}) { z-index: 3; background-color: var(--orca-muted
   document.head.append(columnStyle, layoutStyle, freezeStyle)
   document.body.classList.add('rainbow')
   document.body.append(bar, banner, scroll, status, detail)
+  if (picker) bringBack()
   return { show }
+
+  // The panel (only it has `picker`) keeps its open files across Orca rebuilding its frame; the tab
+  // editor needs nothing kept, Orca sends it the document again.
+  function keepSoon(): void {
+    if (!picker) return
+    clearTimeout(keepTimer)
+    keepTimer = setTimeout(keepNow, SAVE_STATE_MS)
+  }
+  function keepNow(): void {
+    clearTimeout(keepTimer)
+    try {
+      const left = persist(localStorage, docs, current)
+      if (left !== leftOut && left > 0) say(t.notKept(left), true)
+      leftOut = left
+    } catch (error) {
+      say(`${t.failed}: ${error instanceof Error ? error.message : String(error)}`, true)
+    }
+  }
+  function bringBack(): void {
+    addEventListener('pagehide', keepNow)
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && keepNow())
+    try {
+      const saved = restore(localStorage)
+      if (!saved) return
+      docs.push(...saved.docs)
+      select(saved.current)
+      say(t.restored(docs.length))
+    } catch (error) {
+      // Whatever was kept cannot be shown: start empty rather than write it back on every rebuild.
+      docs.length = 0
+      select(-1)
+      say(`${t.failed}: ${error instanceof Error ? error.message : String(error)}`, true)
+    }
+  }
 }

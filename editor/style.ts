@@ -85,6 +85,10 @@ export const STYLE = `
   .changed { background-image: linear-gradient(color-mix(in srgb, var(--orca-primary) 20%, transparent), color-mix(in srgb, var(--orca-primary) 20%, transparent));
              box-shadow: inset 3px 0 0 var(--orca-primary); }
   [contenteditable="plaintext-only"]:focus { box-shadow: inset 0 0 0 2px var(--orca-ring); }
+  .flash { outline: 2px solid var(--orca-ring); outline-offset: -2px; }
+  ::highlight(search) { background-color: Mark; color: MarkText; }
+  .jump { margin-left: 8px; font-size: 12px; padding: 0 6px; }
+  .jump[hidden] { display: none; }
   .search { flex: 1 1 14ch; max-width: 28ch; min-width: 8ch; font: inherit; color: var(--orca-foreground); background: var(--orca-input);
             border: 1px solid var(--orca-border); border-radius: var(--orca-radius); padding: 2px 8px; }
   .search[hidden] { display: none; }
